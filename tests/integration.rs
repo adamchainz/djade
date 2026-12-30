@@ -114,3 +114,49 @@ fn test_stdin_mixed_with_files() {
     let file_content = fs::read_to_string(&file_path).unwrap();
     assert_eq!(file_content, "{{ thomas }}\n");
 }
+
+fn check_detected_version(dependency: &str, version: &str) {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        format!("[project]\ndependencies = [\"{dependency}\"]\n"),
+    )
+    .unwrap();
+    let file_path = dir.path().join("test.html");
+    let original = "{% ifequal a b %}\n{% endifequal %}\n";
+    fs::write(&file_path, original).unwrap();
+
+    let check_output = Command::new(env!("CARGO_BIN_EXE_djade"))
+        .current_dir(dir.path())
+        .args(["--check", "test.html"])
+        .output()
+        .unwrap();
+
+    assert_eq!(check_output.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), original);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_djade"))
+        .current_dir(dir.path())
+        .arg("test.html")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&format!(
+        "Detected Django version from pyproject.toml: {version}"
+    )));
+    assert_eq!(
+        fs::read_to_string(&file_path).unwrap(),
+        "{% if a == b %}\n{% endif %}\n"
+    );
+}
+
+#[test]
+fn test_pyproject_django_6_0() {
+    check_detected_version("django[argon2]>=6,<6.1", "6.0");
+}
+
+#[test]
+fn test_pyproject_django_6_1() {
+    check_detected_version("Django>=6.1", "6.1");
+}
