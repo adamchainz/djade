@@ -3,6 +3,11 @@ use regex::Regex;
 use std::fs;
 use std::sync::LazyLock;
 
+const TARGET_VERSION_OPTIONS: [&str; 14] = [
+    "auto", "2.1", "2.2", "3.0", "3.1", "3.2", "4.0", "4.1", "4.2", "5.0", "5.1", "5.2", "6.0",
+    "6.1",
+];
+
 #[derive(Parser, Debug)]
 #[command(
     author,
@@ -17,8 +22,7 @@ pub struct Args {
     #[arg(
         long,
         default_value = "auto",
-        // Versions also need adding below
-        value_parser = ["auto", "2.1", "2.2", "3.0", "3.1", "3.2", "4.1", "4.2", "5.0", "5.1", "5.2", "6.0", "6.1"],
+        value_parser = TARGET_VERSION_OPTIONS,
         help = "The version of Django to target.",
     )]
     pub target_version: String,
@@ -108,19 +112,6 @@ fn parse_version_string(version_str: &str) -> Option<Version> {
     Some(Version::new(major, minor))
 }
 
-const SUPPORTED_TARGET_VERSIONS: &[(u8, u8)] = &[
-    (2, 1),
-    (2, 2),
-    (3, 0),
-    (3, 1),
-    (3, 2),
-    (4, 1),
-    (4, 2),
-    (5, 0),
-    (5, 1),
-    (5, 2),
-];
-
 fn detect_version_from_pyproject_toml(path: &str) -> Option<Version> {
     let content = fs::read_to_string(path).ok()?;
     let config: toml::Value = toml::from_str(&content).ok()?;
@@ -130,7 +121,9 @@ fn detect_version_from_pyproject_toml(path: &str) -> Option<Version> {
     for dep in dependencies {
         if let Some(dep_str) = dep.as_str()
             && let Some(version) = parse_django_dependency(dep_str)
-            && SUPPORTED_TARGET_VERSIONS.contains(&version.as_tuple())
+            && TARGET_VERSION_OPTIONS
+                .iter()
+                .any(|option| parse_version_string(option).as_ref() == Some(&version))
         {
             eprintln!(
                 "Detected Django version from pyproject.toml: {}.{}",
@@ -306,7 +299,7 @@ dependencies = [
         let pyproject_content = r#"
 [project]
 dependencies = [
-    "django>=6.0",
+    "django>=6.2",
     "requests>=2.0",
 ]
 "#;

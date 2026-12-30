@@ -11,6 +11,15 @@ Pending
 * Leave tags using Jinja’s whitespace control syntax unchanged, such as ``{%- if engine -%}``.
   Previously, Djade would mangle them into ``{% - if engine - %}``.
 
+* Support Django 4.0 as a target version.
+
+  Thanks to OpenDeer in `PR #200 <https://github.com/adamchainz/djade/pull/200>`__.
+
+* Fix detection of Django 6.0 and 6.1 as target versions from ``pyproject.toml``.
+  Previously, Djade would skip version-specific fixers for projects depending on these versions, unless ``--target-version`` was passed.
+
+  Thanks to OpenDeer in `PR #200 <https://github.com/adamchainz/djade/pull/200>`__.
+
 1.10.0 (2026-10-15)
 -------------------
 
