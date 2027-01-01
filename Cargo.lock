@@ -213,6 +213,7 @@ dependencies = [
  "clap",
  "proptest",
  "regex",
+ "regex-syntax",
  "tempfile",
  "toml",
 ]

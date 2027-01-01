@@ -5,9 +5,6 @@ use std::sync::LazyLock;
 // Lexer based on Django’s:
 // https://github.com/django/django/blob/main/django/template/base.py
 
-static TAG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\})").unwrap());
-
 const BLOCK_TAG_START: &str = "{%";
 const VARIABLE_TAG_START: &str = "{{";
 const COMMENT_TAG_START: &str = "{#";
@@ -32,25 +29,76 @@ enum Token<'a> {
     },
 }
 
+/// Find the next tag in the template at or after a given position.
+///
+/// Equivalent to searching with the regular expression `\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\}`.
+struct TagFinder<'a> {
+    template_string: &'a str,
+    pos: usize,
+    // Per tag type, the position before which there is known to be no closing
+    // delimiter. Avoids quadratic rescanning of lines with many unclosed tags.
+    unclosed_until: [usize; 3],
+}
+
+impl<'a> TagFinder<'a> {
+    fn new(template_string: &'a str) -> Self {
+        Self {
+            template_string,
+            pos: 0,
+            unclosed_until: [0; 3],
+        }
+    }
+}
+
+impl Iterator for TagFinder<'_> {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<(usize, usize)> {
+        let bytes = self.template_string.as_bytes();
+        while let Some(offset) = self.template_string[self.pos..].find('{') {
+            let start = self.pos + offset;
+            self.pos = start + 1;
+
+            let (kind, closer) = match bytes.get(start + 1) {
+                Some(b'%') => (0, b'%'),
+                Some(b'{') => (1, b'}'),
+                Some(b'#') => (2, b'#'),
+                _ => continue,
+            };
+            if start < self.unclosed_until[kind] {
+                continue;
+            }
+
+            let mut i = start + 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                if bytes[i] == closer && bytes.get(i + 1) == Some(&b'}') {
+                    self.pos = i + 2;
+                    return Some((start, self.pos));
+                }
+                i += 1;
+            }
+            self.unclosed_until[kind] = i;
+        }
+        None
+    }
+}
+
 fn lex<'a>(template_string: &'a str) -> Vec<Token<'a>> {
     let mut result = Vec::new();
     let mut literal_until = None;
     let mut lineno = 1;
     let mut last_end = 0;
 
-    for cap in TAG_RE.captures_iter(template_string) {
-        let token_match = cap.get(0).unwrap();
-        let (start, end) = (token_match.start(), token_match.end());
-
+    for (start, end) in TagFinder::new(template_string) {
         if start > last_end {
             let text = &template_string[last_end..start];
             result.push(create_token(text, lineno, false, &mut literal_until));
-            lineno += text.matches('\n').count();
+            lineno += count_newlines(text);
         }
 
-        let token_string = token_match.as_str();
+        // Tags cannot contain newlines, so there is no need to update lineno.
+        let token_string = &template_string[start..end];
         result.push(create_token(token_string, lineno, true, &mut literal_until));
-        lineno += token_string.matches('\n').count();
 
         last_end = end;
     }
@@ -61,6 +109,10 @@ fn lex<'a>(template_string: &'a str) -> Vec<Token<'a>> {
     }
 
     result
+}
+
+fn count_newlines(text: &str) -> usize {
+    text.bytes().filter(|&b| b == b'\n').count()
 }
 
 fn create_token<'a>(
@@ -135,41 +187,60 @@ fn has_jinja_whitespace_control(token_string: &str) -> bool {
 // Expression lexer based on Django’s FilterExpression:
 // https://github.com/django/django/blob/ad7f8129f3d2de937611d72e257fb07d1306a855/django/template/base.py#L617
 
-static FILTER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    let constant_string = format!(
-        r#"(?x)
-        (?:{i18n_open}{strdq}{i18n_close}|
-           {i18n_open}{strsq}{i18n_close}|
-           {strdq}|
-           {strsq})
-    "#,
-        strdq = r#""[^"\\]*(?:\\.[^"\\]*)*""#,
-        strsq = r#"'[^'\\]*(?:\\.[^'\\]*)*'"#,
-        i18n_open = regex::escape("_("),
-        i18n_close = regex::escape(")"),
-    );
+/// Return the length of the quoted string at the start of `text`, if there is one.
+///
+/// Equivalent to matching `"(?:[^"\\]|\\.)*"`, or the same with single quotes.
+fn quoted_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let quote = *bytes.first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == quote {
+            return Some(i + 1);
+        } else if bytes[i] == b'\\' {
+            if bytes.get(i + 1) == Some(&b'\n') {
+                return None;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
 
-    regex::RegexBuilder::new(&format!(
-        r#"(?x)
-        ^(?P<constant>{constant})|
-        ^(?P<var>[{var_chars}]+)|
-         (?:\s*{filter_sep}\s*
-             (?P<filter_name>\w+)
-                 (?:{arg_sep}
-                     (?:
-                      (?P<constant_arg>{constant})|
-                      (?P<var_arg>[{var_chars}]+)
-                     )
-                 )?
-         )"#,
-        constant = constant_string,
-        var_chars = r"\w\.\+-",
-        filter_sep = regex::escape("|"),
-        arg_sep = regex::escape(":"),
-    ))
-    .build()
-    .unwrap()
-});
+/// Return the length of the constant at the start of `text`, if there is one:
+/// a quoted string, optionally wrapped in `_()`.
+fn constant_len(text: &str) -> Option<usize> {
+    if let Some(inner) = text.strip_prefix("_(") {
+        let len = quoted_len(inner)?;
+        inner[len..].starts_with(')').then_some(len + 3)
+    } else {
+        quoted_len(text)
+    }
+}
+
+/// Equivalent to the regular expression `\w`.
+fn is_word_char(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        regex_syntax::is_word_character(c)
+    }
+}
+
+fn is_var_char(c: char) -> bool {
+    is_word_char(c) || matches!(c, '.' | '+' | '-')
+}
+
+/// Split `text` after its leading characters that match `predicate`, if any.
+fn split_leading(text: &str, predicate: fn(char) -> bool) -> Option<(&str, &str)> {
+    let end = text.find(|c| !predicate(c)).unwrap_or(text.len());
+    (end > 0).then(|| text.split_at(end))
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Expression<'a> {
@@ -191,90 +262,86 @@ struct Filter<'a> {
 }
 
 fn lex_filter_expression<'a>(expr: &'a str) -> FilterExpression<'a> {
-    let mut filter_expression = FilterExpression {
-        var: Expression::Unparsed(Cow::Borrowed(expr)),
-        filters: Vec::new(),
-    };
-    let mut upto = 0;
-    let mut variable = false;
-    for captures in FILTER_RE.captures_iter(expr) {
-        let start = captures.get(0).unwrap().start();
-        if upto != start {
-            // Syntax error - ignore it and return whole expression as constant
-            return FilterExpression {
-                var: Expression::Unparsed(Cow::Borrowed(expr)),
-                filters: Vec::new(),
-            };
-        }
-
-        if !variable {
-            if let Some(constant) = captures.name("constant") {
-                filter_expression.var = Expression::Constant(Cow::Borrowed(constant.as_str()));
-            } else if let Some(variable) = captures.name("var") {
-                filter_expression.var = Expression::Variable(Cow::Borrowed(variable.as_str()));
-            } else {
-                // Syntax error, starting with a filter - return whole expression
-                return FilterExpression {
-                    var: Expression::Unparsed(Cow::Borrowed(expr)),
-                    filters: Vec::new(),
-                };
-            }
-            variable = true;
-        } else {
-            let filter_name = Cow::Borrowed(captures.name("filter_name").unwrap().as_str());
-            if let Some(constant_arg) = captures.name("constant_arg") {
-                filter_expression.filters.push(Filter {
-                    name: filter_name,
-                    arg: Some(Expression::Constant(Cow::Borrowed(constant_arg.as_str()))),
-                });
-            } else if let Some(var_arg) = captures.name("var_arg") {
-                filter_expression.filters.push(Filter {
-                    name: filter_name,
-                    arg: Some(Expression::Variable(Cow::Borrowed(var_arg.as_str()))),
-                });
-            } else {
-                filter_expression.filters.push(Filter {
-                    name: filter_name,
-                    arg: None,
-                });
-            }
-        }
-        upto = captures.get(0).unwrap().end();
-    }
-    if upto != expr.len() {
-        // Syntax error - ignore it and return whole expression as constant
-        return FilterExpression {
+    parse_filter_expression(expr).unwrap_or_else(|| {
+        // Syntax error - ignore it and return whole expression
+        FilterExpression {
             var: Expression::Unparsed(Cow::Borrowed(expr)),
             filters: Vec::new(),
-        };
-    }
-    filter_expression
+        }
+    })
 }
 
-static SMART_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?x)
-        ((?:
-            [^\s'"]*
-            (?:
-                (?:"(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*')
-                [^\s'"]*
-            )+
-        ) | \S+)"#,
-    )
-    .unwrap()
-});
+fn parse_filter_expression<'a>(expr: &'a str) -> Option<FilterExpression<'a>> {
+    let (var, mut rest) = parse_operand(expr)?;
+    let mut filters = Vec::new();
+    while !rest.is_empty() {
+        let after_sep = rest.trim_start().strip_prefix('|')?.trim_start();
+        let (name, after_name) = split_leading(after_sep, is_word_char)?;
+        rest = after_name;
+        let mut arg = None;
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let (operand, after_arg) = parse_operand(after_colon)?;
+            arg = Some(operand);
+            rest = after_arg;
+        }
+        filters.push(Filter {
+            name: Cow::Borrowed(name),
+            arg,
+        });
+    }
+    Some(FilterExpression { var, filters })
+}
 
-fn smart_split<'a>(text: &'a str) -> Vec<Cow<'a, str>> {
-    SMART_SPLIT_RE
-        .captures_iter(text)
-        .map(|cap| Cow::Borrowed(cap.get(0).unwrap().as_str()))
-        .collect()
+/// Parse the constant or variable at the start of `text`, returning it and the remaining text.
+fn parse_operand<'a>(text: &'a str) -> Option<(Expression<'a>, &'a str)> {
+    if let Some(len) = constant_len(text) {
+        let (constant, rest) = text.split_at(len);
+        Some((Expression::Constant(Cow::Borrowed(constant)), rest))
+    } else {
+        let (variable, rest) = split_leading(text, is_var_char)?;
+        Some((Expression::Variable(Cow::Borrowed(variable)), rest))
+    }
+}
+
+/// Split on whitespace, except for within quoted strings.
+///
+/// Based on Django’s `smart_split()`:
+/// https://github.com/django/django/blob/main/django/utils/text.py
+fn smart_split<'a>(text: &'a str) -> impl Iterator<Item = Cow<'a, str>> {
+    let mut rest = text.trim_start();
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (bit, remaining) = rest.split_at(smart_split_bit_len(rest));
+        rest = remaining.trim_start();
+        Some(Cow::Borrowed(bit))
+    })
+}
+
+fn smart_split_bit_len(text: &str) -> usize {
+    let mut end = 0;
+    let mut found_quoted = false;
+    loop {
+        let rest = &text[end..];
+        end += rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+            .unwrap_or(rest.len());
+        if let Some(len) = quoted_len(&text[end..]) {
+            end += len;
+            found_quoted = true;
+        } else if found_quoted {
+            return end;
+        } else {
+            // No complete quoted strings: take everything up to the next whitespace.
+            return text.find(char::is_whitespace).unwrap_or(text.len());
+        }
+    }
 }
 
 fn split_contents<'a>(contents: &'a str) -> Vec<Cow<'a, str>> {
     let mut split = Vec::new();
-    let mut bits = smart_split(contents).into_iter();
+    let mut bits = smart_split(contents);
 
     while let Some(bit) = bits.next() {
         let mut chars = bit.chars();
@@ -325,7 +392,7 @@ pub fn format(content: &str, target_version: Option<(u8, u8)>) -> String {
     update_top_level_block_spacing(&mut tokens, newline);
 
     // Final build
-    let mut result = String::new();
+    let mut result = String::with_capacity(content.len() + 64);
     for token in tokens {
         match token {
             Token::Text { contents, .. } => result.push_str(&contents),
@@ -338,7 +405,12 @@ pub fn format(content: &str, target_version: Option<(u8, u8)>) -> String {
             }
             Token::Block { bits, .. } => {
                 result.push_str("{% ");
-                result.push_str(&bits.join(" "));
+                for (i, bit) in bits.iter().enumerate() {
+                    if i > 0 {
+                        result.push(' ');
+                    }
+                    result.push_str(bit);
+                }
                 result.push_str(" %}");
             }
             Token::Comment { contents, .. } => {
@@ -426,7 +498,11 @@ fn migrate_length_is(tokens: &mut [Token<'_>], target_version: Option<(u8, u8)>)
             if bits[0] != "if" && bits[0] != "elif" {
                 continue;
             }
-            if !bits.iter().any(|bit| LENGTH_IS_RE.is_match(bit)) {
+            // Check for the filter first to avoid compiling the regular expression unnecessarily.
+            if !bits
+                .iter()
+                .any(|bit| bit.contains("|length_is:") && LENGTH_IS_RE.is_match(bit))
+            {
                 continue;
             }
 
@@ -909,14 +985,14 @@ fn update_top_level_block_indentation<'a>(tokens: &mut [Token<'a>]) {
     }
 }
 
-static INDENTATION_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[ \t]+$\z").unwrap());
-
 fn unindent_token<'a>(tokens: &mut [Token<'a>], index: usize) {
     if index > 0
         && let Token::Text { contents, .. } = &mut tokens[index - 1]
     {
-        let unindented = INDENTATION_LINE.replace_all(contents, "");
-        if unindented != *contents {
+        let unindented = contents.trim_end_matches([' ', '\t']);
+        if unindented.len() != contents.len()
+            && (unindented.is_empty() || unindented.ends_with('\n'))
+        {
             *contents = Cow::Owned(unindented.to_string());
         }
     }
@@ -2367,6 +2443,18 @@ mod tests {
     fn test_format_variables_variable_filter_variable_arg() {
         let formatted = format("{{ egg | crack:amount }}\n", None);
         assert_eq!(formatted, "{{ egg|crack:amount }}\n");
+    }
+
+    #[test]
+    fn test_lex_unclosed_tags_before_closed() {
+        let formatted = format("{{ {{ {% a  b %} {{\n{{c}}\n", None);
+        assert_eq!(formatted, "{{ {{ {% a b %} {{\n{{ c }}\n");
+    }
+
+    #[test]
+    fn test_format_variables_non_ascii() {
+        let formatted = format("{{é|ñ:日本}}\n", None);
+        assert_eq!(formatted, "{{ é|ñ:日本 }}\n");
     }
 
     #[test]

@@ -137,7 +137,7 @@ fn template() -> impl Strategy<Value = String> {
     .prop_map(|parts| parts.concat())
 }
 
-// Same as djade’s tag regex.
+// Equivalent to djade’s tag scanner.
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\{%.*?%\}|\{\{.*?\}\}|\{#.*?#\})").unwrap());
 

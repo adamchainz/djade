@@ -8,6 +8,7 @@ default-run = "djade"
 [dependencies]
 clap = { version = "4.5.17", features = ["derive"] }
 regex = "1.10.6"
+regex-syntax = "0.8"
 toml = "0.8"
 
 [dev-dependencies]
@@ -15,4 +16,5 @@ proptest = "1.12.0"
 tempfile = "3.12.0"
 
 [profile.release]
+codegen-units = 1
 lto = true

@@ -1,7 +1,5 @@
 use clap::Parser;
-use regex::Regex;
 use std::fs;
-use std::sync::LazyLock;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -45,48 +43,6 @@ impl Version {
         (self.major, self.minor)
     }
 }
-
-static DJANGO_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?xi)
-        ^django
-        \s*
-        (?:
-            \[[^\]]+\]
-            \s*
-        )?
-        (?:==|~=|>=)
-        \s*
-        (?P<major>[0-9]+)
-        (?:
-          \.
-          (?P<minor>[0-9]+)
-          (?:
-              (?:a|b|rc)
-              [0-9]+
-          |
-              \.
-              [0-9]+
-          )?
-        )?
-        (?:
-            \s*,\s*
-            (?:<|<=)
-            \s*
-            [0-9]+
-            (?:
-                \.
-                [0-9]+
-                (?:
-                    \.
-                    [0-9]+
-                )?
-            )?
-        )?
-        ",
-    )
-    .unwrap()
-});
 
 pub fn get_target_version(version_str: &str) -> Option<Version> {
     if version_str != "auto" {
@@ -145,18 +101,42 @@ fn detect_version_from_pyproject_toml(path: &str) -> Option<Version> {
     None
 }
 
+/// Parse the minimum Django version from a dependency like `django[argon2]>=5.2,<6`.
 fn parse_django_dependency(dep_str: &str) -> Option<Version> {
     let lowercase_dep = dep_str.to_lowercase();
-    let captures = DJANGO_VERSION_RE.captures(&lowercase_dep)?;
+    let mut rest = lowercase_dep.strip_prefix("django")?.trim_start();
 
-    let major = captures.name("major")?.as_str().parse::<u8>().ok()?;
-    let minor = if let Some(minor_match) = captures.name("minor") {
-        minor_match.as_str().parse::<u8>().ok()?
-    } else {
-        0
-    };
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let (extras, after_extras) = after_bracket.split_once(']')?;
+        if extras.is_empty() {
+            return None;
+        }
+        rest = after_extras.trim_start();
+    }
 
-    Some(Version::new(major, minor))
+    let version = ["==", "~=", ">="]
+        .iter()
+        .find_map(|operator| rest.strip_prefix(operator))?
+        .trim_start();
+
+    let (major, rest) = split_digits(version);
+    let minor = rest.strip_prefix('.').map_or("", |r| split_digits(r).0);
+
+    Some(Version::new(
+        major.parse().ok()?,
+        if minor.is_empty() {
+            0
+        } else {
+            minor.parse().ok()?
+        },
+    ))
+}
+
+fn split_digits(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    text.split_at(end)
 }
 
 #[cfg(test)]

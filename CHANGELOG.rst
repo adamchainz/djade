@@ -32,6 +32,9 @@ Pending
 * Detect Django 6.0 and 6.1 from ``pyproject.toml``.
   Previously, these versions were missing from detection, so no fixers were applied without ``--target-version``.
 
+* Optimize parsing by replacing regular expressions with hand-written scanners.
+  Formatting one file is about 2.4 times faster, and 815 files about 3.8 times faster.
+
 1.10.0 (2026-10-15)
 -------------------
 
