@@ -17,7 +17,7 @@ pub struct Args {
     #[arg(
         long,
         default_value = "auto",
-        // Versions also need adding below
+        // Versions also need adding to SUPPORTED_TARGET_VERSIONS below
         value_parser = ["auto", "2.1", "2.2", "3.0", "3.1", "3.2", "4.1", "4.2", "5.0", "5.1", "5.2", "6.0", "6.1"],
         help = "The version of Django to target.",
     )]
@@ -119,6 +119,8 @@ const SUPPORTED_TARGET_VERSIONS: &[(u8, u8)] = &[
     (5, 0),
     (5, 1),
     (5, 2),
+    (6, 0),
+    (6, 1),
 ];
 
 fn detect_version_from_pyproject_toml(path: &str) -> Option<Version> {
@@ -306,7 +308,7 @@ dependencies = [
         let pyproject_content = r#"
 [project]
 dependencies = [
-    "django>=6.0",
+    "django>=6.2",
     "requests>=2.0",
 ]
 "#;
@@ -315,5 +317,40 @@ dependencies = [
 
         let result = detect_version_from_pyproject_toml(pyproject_path.to_str().unwrap());
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_detect_version_from_pyproject_toml_latest() {
+        let temp_dir = tempdir().unwrap();
+        let pyproject_path = temp_dir.path().join("pyproject.toml");
+
+        let pyproject_content = r#"
+[project]
+dependencies = [
+    "django>=6.1,<6.2",
+]
+"#;
+
+        fs::write(&pyproject_path, pyproject_content).unwrap();
+
+        let result = detect_version_from_pyproject_toml(pyproject_path.to_str().unwrap());
+        assert_eq!(result, Some(Version::new(6, 1)));
+    }
+
+    #[test]
+    fn test_supported_target_versions_match_cli_choices() {
+        let command = Args::command();
+        let argument = command
+            .get_arguments()
+            .find(|a| a.get_id() == "target_version")
+            .unwrap();
+        let choices: Vec<(u8, u8)> = argument
+            .get_possible_values()
+            .iter()
+            .map(|v| v.get_name())
+            .filter(|name| *name != "auto")
+            .map(|name| parse_version_string(name).unwrap().as_tuple())
+            .collect();
+        assert_eq!(choices, SUPPORTED_TARGET_VERSIONS);
     }
 }
