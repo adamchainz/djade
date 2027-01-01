@@ -35,6 +35,9 @@ Pending
 * Optimize parsing by replacing regular expressions with hand-written scanners.
   Formatting one file is about 2.4 times faster, and 815 files about 3.8 times faster.
 
+* Use SIMD to skip over text between tags.
+  Templates with long stretches of text are faster to format: about 23% for inline JavaScript, 34% for inline CSS, and up to 48% for large inline SVGs.
+
 1.10.0 (2026-10-15)
 -------------------
 

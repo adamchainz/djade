@@ -211,6 +211,7 @@ name = "djade"
 version = "1.10.0"
 dependencies = [
  "clap",
+ "memchr",
  "proptest",
  "regex",
  "regex-syntax",

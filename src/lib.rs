@@ -55,7 +55,7 @@ impl Iterator for TagFinder<'_> {
 
     fn next(&mut self) -> Option<(usize, usize)> {
         let bytes = self.template_string.as_bytes();
-        while let Some(offset) = self.template_string[self.pos..].find('{') {
+        while let Some(offset) = memchr::memchr(b'{', &bytes[self.pos..]) {
             let start = self.pos + offset;
             self.pos = start + 1;
 
@@ -112,7 +112,7 @@ fn lex<'a>(template_string: &'a str) -> Vec<Token<'a>> {
 }
 
 fn count_newlines(text: &str) -> usize {
-    text.bytes().filter(|&b| b == b'\n').count()
+    memchr::memchr_iter(b'\n', text.as_bytes()).count()
 }
 
 fn create_token<'a>(
