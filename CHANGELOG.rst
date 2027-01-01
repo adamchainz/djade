@@ -29,6 +29,9 @@ Pending
 
 * Fix the legacy assignment fixer for ``{% blocktranslate %}`` tags dropping the bit after ``count`` when it was not an assignment.
 
+* Detect Django 6.0 and 6.1 from ``pyproject.toml``.
+  Previously, these versions were missing from detection, so no fixers were applied without ``--target-version``.
+
 1.10.0 (2026-10-15)
 -------------------
 
