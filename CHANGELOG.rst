@@ -32,6 +32,8 @@ Pending
 * Detect Django 6.0 and 6.1 from ``pyproject.toml``.
   Previously, these versions were missing from detection, so no fixers were applied without ``--target-version``.
 
+* Add a Django 4.1+ fixer to replace the deprecated ``django/forms/default.html`` template with ``django/forms/table.html`` in ``{% include %}`` and ``{% extends %}`` tags.
+
 1.10.0 (2026-10-15)
 -------------------
 

@@ -315,6 +315,7 @@ pub fn format(content: &str, target_version: Option<(u8, u8)>) -> String {
     migrate_translation_tags(&mut tokens, target_version);
     migrate_ifequal_tags(&mut tokens, target_version);
     migrate_static_load_tags(&mut tokens, target_version);
+    migrate_forms_default_template(&mut tokens, target_version);
     migrate_assignments(&mut tokens);
 
     // Formatters
@@ -606,6 +607,27 @@ fn migrate_static_load_tags(tokens: &mut [Token<'_>], target_version: Option<(u8
                     }
                 }
             }
+        }
+    }
+}
+
+fn migrate_forms_default_template(tokens: &mut [Token<'_>], target_version: Option<(u8, u8)>) {
+    if target_version.is_none() || target_version.unwrap() < (4, 1) {
+        return;
+    }
+
+    for token in tokens.iter_mut() {
+        if let Token::Block { bits, .. } = token
+            && (bits[0] == "include" || bits[0] == "extends")
+            && bits.len() >= 2
+        {
+            // django/forms/default.html only includes django/forms/table.html.
+            let replacement = match bits[1].as_ref() {
+                "\"django/forms/default.html\"" => "\"django/forms/table.html\"",
+                "'django/forms/default.html'" => "'django/forms/table.html'",
+                _ => continue,
+            };
+            bits[1] = Cow::Borrowed(replacement);
         }
     }
 }
@@ -1473,6 +1495,77 @@ mod tests {
     fn test_from_staticfiles_not_migrated() {
         let formatted = format("{% load static from staticfiles %}\n", Some((2, 0)));
         assert_eq!(formatted, "{% load static from staticfiles %}\n");
+    }
+
+    // migrate_forms_default_template
+
+    #[test]
+    fn test_forms_default_template_include() {
+        let formatted = format(
+            "{% include \"django/forms/default.html\" %}\n",
+            Some((4, 1)),
+        );
+        assert_eq!(formatted, "{% include \"django/forms/table.html\" %}\n");
+    }
+
+    #[test]
+    fn test_forms_default_template_include_single_quotes_with_args() {
+        let formatted = format(
+            "{% include 'django/forms/default.html' with form=egg_form only %}\n",
+            Some((5, 2)),
+        );
+        assert_eq!(
+            formatted,
+            "{% include 'django/forms/table.html' with form=egg_form only %}\n"
+        );
+    }
+
+    #[test]
+    fn test_forms_default_template_extends() {
+        let formatted = format(
+            "{% extends \"django/forms/default.html\" %}\n",
+            Some((4, 1)),
+        );
+        assert_eq!(formatted, "{% extends \"django/forms/table.html\" %}\n");
+    }
+
+    #[test]
+    fn test_forms_default_template_not_migrated_old_django() {
+        let formatted = format(
+            "{% include \"django/forms/default.html\" %}\n",
+            Some((4, 0)),
+        );
+        assert_eq!(formatted, "{% include \"django/forms/default.html\" %}\n");
+    }
+
+    #[test]
+    fn test_forms_default_template_not_migrated_no_version() {
+        let formatted = format("{% include \"django/forms/default.html\" %}\n", None);
+        assert_eq!(formatted, "{% include \"django/forms/default.html\" %}\n");
+    }
+
+    #[test]
+    fn test_forms_default_template_formset_not_migrated() {
+        let formatted = format(
+            "{% include \"django/forms/formsets/default.html\" %}\n",
+            Some((4, 1)),
+        );
+        assert_eq!(
+            formatted,
+            "{% include \"django/forms/formsets/default.html\" %}\n"
+        );
+    }
+
+    #[test]
+    fn test_forms_default_template_other_tags_not_migrated() {
+        let formatted = format(
+            "{% egg \"django/forms/default.html\" %}{{ \"django/forms/default.html\" }}\n",
+            Some((4, 1)),
+        );
+        assert_eq!(
+            formatted,
+            "{% egg \"django/forms/default.html\" %}{{ \"django/forms/default.html\" }}\n"
+        );
     }
 
     // migrate_assignments

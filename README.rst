@@ -360,6 +360,24 @@ Djade removes the argument where ``json_script`` is passed an empty string, to a
     -{% tracks|json_script:"" %}
     +{% tracks|json_script %}
 
+Django 4.1+: ``django/forms/default.html`` -> ``django/forms/table.html``
+-------------------------------------------------------------------------
+
+From the `release note <https://docs.djangoproject.com/en/4.1/releases/4.1/#features-deprecated-in-4-1>`__:
+
+    The ``"django/forms/default.html"`` and ``"django/forms/formsets/default.html"`` templates which are a proxy to the table-based templates are deprecated.
+    Use the specific template instead.
+
+Djade updates ``{% include %}`` and ``{% extends %}`` tags that use the form template:
+
+.. code-block:: diff
+
+    -{% include "django/forms/default.html" %}
+    +{% include "django/forms/table.html" %}
+
+The output is the same, apart from one less trailing newline.
+Djade does not update the formset template, as ``django/forms/formsets/default.html`` renders each form with its default template, which is not always the table-based one.
+
 Django 3.1+: ``trans`` -> ``translate``, ``blocktrans`` / ``endblocktrans`` -> ``blocktranslate`` / ``endblocktranslate``
 -------------------------------------------------------------------------------------------------------------------------
 
